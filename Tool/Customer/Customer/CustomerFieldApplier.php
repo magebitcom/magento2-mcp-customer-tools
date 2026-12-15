@@ -9,9 +9,20 @@ declare(strict_types=1);
 namespace Magebit\McpCustomerTools\Tool\Customer\Customer;
 
 use Magento\Customer\Api\Data\CustomerInterface;
+use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Store\Model\StoreManagerInterface;
 
 class CustomerFieldApplier
 {
+    /**
+     * @param StoreManagerInterface $storeManager
+     */
+    public function __construct(
+        private readonly StoreManagerInterface $storeManager
+    ) {
+    }
+
     /**
      * Returns the keys actually written so the caller can log a truthful
      * audit summary — type-mismatched values are silently dropped here.
@@ -80,5 +91,83 @@ class CustomerFieldApplier
         }
 
         return $written;
+    }
+
+    /**
+     * Repository saves do not check that the store view belongs to the
+     * website, unlike account creation. Call after {@see applyOptional()} on
+     * an existing customer: a store view given on its own, or together with a
+     * website, must belong to the customer's website, and a website given on
+     * its own gets that website's default store view unless the current store
+     * view already belongs to it.
+     *
+     * @param CustomerInterface $customer
+     * @param string[] $written keys returned by {@see applyOptional()}
+     * @phpstan-param array<int, string> $written
+     * @return void
+     * @throws LocalizedException
+     */
+    public function alignStoreWithWebsite(CustomerInterface $customer, array $written): void
+    {
+        $websiteWritten = in_array('website_id', $written, true);
+        $storeWritten = in_array('store_id', $written, true);
+        if (!$websiteWritten && !$storeWritten) {
+            return;
+        }
+
+        $websiteId = (int) $customer->getWebsiteId();
+        if ($storeWritten) {
+            $this->assertStoreBelongsToWebsite((int) $customer->getStoreId(), $websiteId);
+            return;
+        }
+
+        $currentStoreId = (int) $customer->getStoreId();
+        if ($currentStoreId > 0 && $this->storeWebsiteId($currentStoreId) === $websiteId) {
+            return;
+        }
+
+        try {
+            $website = $this->storeManager->getWebsite($websiteId);
+            $defaultStoreId = (int) $this->storeManager->getGroup((string) $website->getDefaultGroupId())
+                ->getDefaultStoreId();
+        } catch (NoSuchEntityException $e) {
+            throw new LocalizedException(__('Website %1 does not exist.', $websiteId), $e);
+        }
+        if ($defaultStoreId === 0) {
+            throw new LocalizedException(__('Website %1 has no default store view.', $websiteId));
+        }
+        $customer->setStoreId($defaultStoreId);
+    }
+
+    /**
+     * @param int $storeId
+     * @param int $websiteId
+     * @return void
+     * @throws LocalizedException
+     */
+    private function assertStoreBelongsToWebsite(int $storeId, int $websiteId): void
+    {
+        $storeWebsiteId = $this->storeWebsiteId($storeId);
+        if ($storeWebsiteId === null) {
+            throw new LocalizedException(__('Store view %1 does not exist.', $storeId));
+        }
+        if ($storeWebsiteId !== $websiteId) {
+            throw new LocalizedException(__('The store view is not in the associated website.'));
+        }
+    }
+
+    /**
+     * Returns null for a store view that does not exist.
+     *
+     * @param int $storeId
+     * @return int|null
+     */
+    private function storeWebsiteId(int $storeId): ?int
+    {
+        try {
+            return (int) $this->storeManager->getStore($storeId)->getWebsiteId();
+        } catch (NoSuchEntityException) {
+            return null;
+        }
     }
 }

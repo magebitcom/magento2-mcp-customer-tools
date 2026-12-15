@@ -14,8 +14,10 @@ use Magento\Customer\Api\Data\AddressInterface;
 use Magento\Customer\Api\Data\CustomerInterface;
 use Magento\Customer\Api\Data\GroupInterface;
 use Magento\Customer\Api\GroupRepositoryInterface;
+use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Store\Model\StoreManagerInterface;
 
 /**
  * Shared id-or-email lookups for the customer-domain entities. Each method
@@ -28,18 +30,23 @@ class EntityFinder
      * @param CustomerRepositoryInterface $customerRepository
      * @param AddressRepositoryInterface $addressRepository
      * @param GroupRepositoryInterface $groupRepository
+     * @param SearchCriteriaBuilder $searchCriteriaBuilder
+     * @param StoreManagerInterface $storeManager
      */
     public function __construct(
         private readonly CustomerRepositoryInterface $customerRepository,
         private readonly AddressRepositoryInterface $addressRepository,
-        private readonly GroupRepositoryInterface $groupRepository
+        private readonly GroupRepositoryInterface $groupRepository,
+        private readonly SearchCriteriaBuilder $searchCriteriaBuilder,
+        private readonly StoreManagerInterface $storeManager
     ) {
     }
 
     /**
      * `website_id` matters on email lookup when `customer/account_share/scope`
      * is per-website (Magento's default) and the same email lives on
-     * multiple sites.
+     * multiple sites. Without it, an email that exists on more than one
+     * website is rejected instead of silently resolving to the current one.
      *
      * @param array $args
      * @phpstan-param array<string, mixed> $args
@@ -60,15 +67,70 @@ class EntityFinder
             }
         }
 
-        $websiteId = $this->pickNumeric($args, ['website_id'], 0);
+        $requestedWebsiteId = $this->pickNumeric($args, ['website_id'], 0);
+        $websiteId = $this->websiteIdForEmail((string) $email, $requestedWebsiteId);
+        if ($websiteId === null) {
+            throw new LocalizedException(
+                __('Customer with email "%1" not found in any website.', (string) $email)
+            );
+        }
         try {
             return $this->customerRepository->get((string) $email, $websiteId);
         } catch (NoSuchEntityException $e) {
-            $scope = $websiteId === null ? 'default scope' : 'website ' . $websiteId;
             throw new LocalizedException(
-                __('Customer with email "%1" not found in %2.', (string) $email, $scope),
+                __('Customer with email "%1" not found in website %2.', (string) $email, $websiteId),
                 $e
             );
+        }
+    }
+
+    /**
+     * Website to use for an email lookup. An explicit `$websiteId` is returned
+     * as given, except 0 (the admin pseudo-website, which holds no customers),
+     * which counts as omitted. Otherwise the customers with that email are
+     * looked up across all websites: one match gives its website, no match gives null, and
+     * several matches raise an error naming the websites so the caller picks.
+     *
+     * @param string $email
+     * @param int|null $websiteId
+     * @return int|null
+     * @throws LocalizedException
+     */
+    public function websiteIdForEmail(string $email, ?int $websiteId): ?int
+    {
+        if ($websiteId !== null && $websiteId !== 0) {
+            return $websiteId;
+        }
+
+        $criteria = $this->searchCriteriaBuilder->addFilter('email', $email)->create();
+        $websiteIds = [];
+        foreach ($this->customerRepository->getList($criteria)->getItems() as $customer) {
+            $websiteIds[(int) $customer->getWebsiteId()] = true;
+        }
+        $websiteIds = array_keys($websiteIds);
+
+        if (count($websiteIds) > 1) {
+            throw new LocalizedException(
+                __(
+                    'Email "%1" exists on several websites (%2). Pass "website_id" to pick one.',
+                    $email,
+                    implode(', ', array_map($this->describeWebsite(...), $websiteIds))
+                )
+            );
+        }
+        return $websiteIds[0] ?? null;
+    }
+
+    /**
+     * @param int $websiteId
+     * @return string
+     */
+    private function describeWebsite(int $websiteId): string
+    {
+        try {
+            return $websiteId . ' (' . $this->storeManager->getWebsite($websiteId)->getCode() . ')';
+        } catch (LocalizedException) {
+            return (string) $websiteId;
         }
     }
 
