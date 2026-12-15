@@ -24,11 +24,7 @@ use Magento\Framework\Exception\LocalizedException;
  * Returns one of {@see AccountManagementInterface::ACCOUNT_CONFIRMED},
  * `ACCOUNT_CONFIRMATION_REQUIRED`, or `ACCOUNT_CONFIRMATION_NOT_REQUIRED`.
  *
- * Unknown id/email collapses to `ACCOUNT_CONFIRMATION_REQUIRED` so the wire
- * response is indistinguishable from an existing-but-unconfirmed customer —
- * prevents the tool from doubling as a customer-existence oracle. The
- * truthful "customer not found" outcome is preserved in `auditSummary` for
- * operator review.
+ * A missing identifier or an unknown customer is a tool error, never a status.
  */
 class ConfirmationStatus implements ToolInterface, UnderlyingAclAwareInterface
 {
@@ -68,7 +64,9 @@ class ConfirmationStatus implements ToolInterface, UnderlyingAclAwareInterface
     {
         return 'Check whether a customer account is confirmed, still '
             . 'awaiting confirmation, or whether confirmation is disabled '
-            . 'at the store level. Identify by `id` or `email`.';
+            . 'at the store level. Identify by `id` or `email` (`website_id` '
+            . 'picks the website for an email that exists on several). An '
+            . 'unknown customer is an error.';
     }
 
     /**
@@ -120,20 +118,10 @@ class ConfirmationStatus implements ToolInterface, UnderlyingAclAwareInterface
      */
     public function execute(array $arguments): ToolResultInterface
     {
-        try {
-            $customer = $this->entityFinder->customerFrom($arguments);
-            $customerId = (int) $customer->getId();
-            $email = (string) $customer->getEmail();
-            $status = $this->accountManagement->getConfirmationStatus($customerId);
-            $found = true;
-        } catch (LocalizedException) {
-            $customerId = 0;
-            $email = isset($arguments['email']) && is_string($arguments['email'])
-                ? $arguments['email']
-                : '';
-            $status = AccountManagementInterface::ACCOUNT_CONFIRMATION_REQUIRED;
-            $found = false;
-        }
+        $customer = $this->entityFinder->customerFrom($arguments);
+        $customerId = (int) $customer->getId();
+        $email = (string) $customer->getEmail();
+        $status = $this->accountManagement->getConfirmationStatus($customerId);
 
         $payload = [
             'id' => $customerId,
@@ -151,7 +139,7 @@ class ConfirmationStatus implements ToolInterface, UnderlyingAclAwareInterface
             auditSummary: [
                 'id' => $customerId,
                 'status' => $status,
-                'customer_found' => $found,
+                'customer_found' => true,
             ]
         );
     }

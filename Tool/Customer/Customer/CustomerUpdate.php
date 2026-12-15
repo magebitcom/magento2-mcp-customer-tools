@@ -64,7 +64,11 @@ class CustomerUpdate implements ToolInterface, UnderlyingAclAwareInterface
     {
         return 'Partial update of a customer. Identify by `id` or `email` '
             . '(+ optional `website_id` for email lookup in per-website '
-            . 'account scope). Only fields you provide are changed. '
+            . 'account scope; an email that exists on several websites is '
+            . 'rejected without it). Only fields you provide are changed. '
+            . '`store_id` must belong to the customer\'s website; when only '
+            . '`website_id` changes, the store view becomes that website\'s '
+            . 'default store view unless the current one already belongs to it. '
             . 'Use `customer_account_reset_password` to change passwords.';
     }
 
@@ -148,6 +152,7 @@ class CustomerUpdate implements ToolInterface, UnderlyingAclAwareInterface
         }
 
         $written = $this->fieldApplier->applyOptional($customer, $patch);
+        $this->fieldApplier->alignStoreWithWebsite($customer, $written);
 
         $saved = $this->customerRepository->save($customer);
 

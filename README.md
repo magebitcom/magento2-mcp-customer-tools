@@ -66,7 +66,11 @@ the same action in the admin UI.
 key) **or** `email`. Email lookups take an optional `website_id` because
 `customer/account_share/scope` may be per-website (the Magento default), in
 which case the same address can exist on multiple sites as distinct
-accounts.
+accounts. Without `website_id`, an email on one website resolves to it and an
+email on several websites is rejected with the list of websites; the same
+applies to `customer.account.resend_confirmation` and
+`customer.account.reset_password`, which report the real result (`sent` /
+`initiated` and `customer_found`).
 
 Address tools are keyed by numeric `id` only — addresses are unique per
 row, not per customer+label.

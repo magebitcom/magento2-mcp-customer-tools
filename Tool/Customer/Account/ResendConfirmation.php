@@ -16,14 +16,14 @@ use Magebit\Mcp\Model\Tool\Schema\Builder\StringBuilder;
 use Magebit\Mcp\Model\Tool\Schema\Schema;
 use Magebit\Mcp\Model\Tool\ToolResult;
 use Magebit\Mcp\Model\Tool\WriteMode;
+use Magebit\McpCustomerTools\Model\EntityFinder;
 use Magento\Customer\Api\AccountManagementInterface;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Exception\NoSuchEntityException;
 
 /**
- * Unknown email returns the same `sent: true` wire response as a known
- * email — prevents this tool from doubling as a customer-existence oracle.
- * The truthful outcome is preserved in `auditSummary` for operator review.
+ * `sent` is the real outcome: false with `customer_found: false` for an
+ * unknown email, false when Magento could not send the mail.
  *
  * Magento raises `InvalidTransitionException` when the account is already
  * confirmed; that is allowed to bubble through as a tool error (the admin
@@ -36,9 +36,11 @@ class ResendConfirmation implements ToolInterface, UnderlyingAclAwareInterface
     public const ACL_RESOURCE = 'Magebit_McpCustomerTools::tool_customer_account_resend_confirmation';
 
     /**
+     * @param EntityFinder $entityFinder
      * @param AccountManagementInterface $accountManagement
      */
     public function __construct(
+        private readonly EntityFinder $entityFinder,
         private readonly AccountManagementInterface $accountManagement
     ) {
     }
@@ -66,7 +68,10 @@ class ResendConfirmation implements ToolInterface, UnderlyingAclAwareInterface
     {
         return 'Re-send the account-confirmation email for an unconfirmed '
             . 'customer. Fails if the account is already confirmed. '
-            . '`website_id` is the scope for the lookup.';
+            . '`website_id` is the scope for the lookup; without it the '
+            . 'customer is found on whichever website has the email, and an '
+            . 'email on several websites is rejected. Returns `sent` and '
+            . '`customer_found` (false for an unknown email).';
     }
 
     /**
@@ -78,8 +83,8 @@ class ResendConfirmation implements ToolInterface, UnderlyingAclAwareInterface
             ->string('email', fn (StringBuilder $s) => $s->minLength(1)->format('email')->required())
             ->integer('website_id', fn (IntegerBuilder $i) => $i
                 ->minimum(0)
-                ->description('Scope for the email lookup. Omit when '
-                    . '`customer/account_share/scope` is global.')
+                ->description('Scope for the email lookup. Required when the '
+                    . 'email exists on more than one website.')
             )
             ->toArray();
     }
@@ -126,19 +131,23 @@ class ResendConfirmation implements ToolInterface, UnderlyingAclAwareInterface
             : '';
         $websiteId = isset($arguments['website_id']) && is_numeric($arguments['website_id'])
             ? (int) $arguments['website_id']
-            : 0;
+            : null;
 
-        try {
-            $sent = (bool) $this->accountManagement->resendConfirmation($email, $websiteId);
-            $found = true;
-        } catch (NoSuchEntityException) {
-            $sent = false;
-            $found = false;
+        $websiteId = $this->entityFinder->websiteIdForEmail($email, $websiteId);
+        $sent = false;
+        $found = false;
+        if ($websiteId !== null) {
+            try {
+                $sent = (bool) $this->accountManagement->resendConfirmation($email, $websiteId);
+                $found = true;
+            } catch (NoSuchEntityException) {
+                $found = false;
+            }
         }
 
-        // Wire response is always the success shape — see class docblock.
         $payload = [
-            'sent' => true,
+            'sent' => $sent,
+            'customer_found' => $found,
             'email' => $email,
             'website_id' => $websiteId,
         ];
